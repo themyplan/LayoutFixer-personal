@@ -40,7 +40,17 @@ jobs:
           $live = @(
             @("چرخه حیاط", "چرخه حیات"),
             @("باج می گزارم", "باج می‌گزارم"),
-            @("چرخه حیاط بود و من گزاشتم", "چرخه حیاط بود و من گذاشتم")
+            @("چرخه حیاط بود و من گزاشتم", "چرخه حیاط بود و من گذاشتم"),
+            # Guess layer: words the Ghalatyab list does not know.
+            @("خاستم بروم", "خواستم بروم"),
+            @("سابت شد", "ثابت شد"),
+            @("خاهر من", "خواهر من"),
+            # Typographic rules: Arabic ي/ك, double space, space before ،
+            @("يك كتاب", "یک کتاب"),
+            @("سلام  دوست", "سلام دوست"),
+            @("سلام ، دوست", "سلام، دوست"),
+            # Known correct words and names stay untouched.
+            @("محمد کتاب را خواند", "none")
           )
           foreach ($c in $live) {
             $p = Start-Process $exe -ArgumentList @("--test-fa-live", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow

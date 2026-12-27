@@ -138,7 +138,15 @@ sealed class Fixer
         var finished = word.ToList();
         try
         {
-            if (word.Count == 0 || Layouts.Current() is not { } current) return;
+            if (Layouts.Current() is not { } current) return;
+            if (word.Count == 0)
+            {
+                // A second space in a row: let the Persian typographic
+                // rules suggest collapsing it.
+                if (run.Count == 0 && PersianEnabled && current.Lang == "fa")
+                    CheckPersian(current);
+                return;
+            }
             if (run.Count > 0)
             {
                 // Already suggesting: keep extending, unless you switched layouts.
@@ -225,7 +233,8 @@ sealed class Fixer
         int diff = 0;
         while (diff < Math.Min(text.Length, fixedText.Length) && text[diff] == fixedText[diff]) diff++;
         var starts = new List<int> { 0 };
-        for (int i = 0; i < text.Length - 1; i++)
+        int trimmedEnd = text.TrimEnd().Length;
+        for (int i = 0; i < trimmedEnd - 1; i++)
             if (text[i] == ' ') starts.Add(i + 1);
         int lastStart = starts[^1];
         int prevStart = starts.Count > 1 ? starts[^2] : 0;
@@ -276,7 +285,13 @@ sealed class Fixer
                 popup.HideIt();
                 return;
             }
-            popup.ShowSuggestion(typed, fixedText, "fa", "fa", "غلط‌یاب");
+            // Spacing-only fix (double space): show ␣ markers, otherwise
+            // the popup would look like it suggests the same text.
+            string runText = string.Concat(run.Select(k => k.Typed));
+            popup.ShowSuggestion(
+                typed == fixedText ? runText.Replace(" ", "␣") : typed,
+                typed == fixedText ? fixedRun!.Replace(" ", "␣") : fixedText,
+                "fa", "fa", "غلط‌یاب");
         }
         else
         {

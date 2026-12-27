@@ -30,3 +30,15 @@ The rule data file is included unmodified; PersianRules.cs is a C# port of
 Ghalatyab's docs/fix.js. The rules were derived by Ghalatyab from counts in
 Persian Wikipedia (CC BY-SA) checked against the Hazm and Lilak dictionaries;
 see Ghalatyab's THIRD_PARTY.md for details.
+
+## Typographic rules in windows/src/PersianRules.cs
+
+The typographic rules (Arabic ي/ك, double spaces, space before punctuation,
+Persian punctuation marks) follow **Persian-Typo-Fixer** and
+**Persian-Typo-Desktop** by TheGreatAzizi
+(https://github.com/TheGreatAzizi/Persian-Typo-Fixer,
+https://github.com/TheGreatAzizi/Persian-Typo-Desktop), licensed under the
+MIT License. Reimplemented in C#; no code copied verbatim.
+
+The guess layer's dictionary is the fa_50k.txt frequency list above
+(FrequencyWords, CC BY-SA 4.0), already shipped for layout detection.

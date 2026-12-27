@@ -10,6 +10,15 @@ namespace LayoutFixer;
 /// in data/ghalatyab-rules.json: ~50k known misspellings (same-sound letters,
 /// typing slips), neighbour rules for real words in the wrong place, and
 /// half-space rules. Words it cannot correct safely are left untouched.
+/// On top of that, a conservative guess layer: a word the rules do not know
+/// and that is not a known correct word (fa_50k frequency list, already
+/// shipped for layout detection) gets the nearest common word suggested
+/// when the edit is cheap (same-sound letter, missing و/ا/ی/ه, swapped
+/// letters) -- e.g. خاستم -> خواستم, سابت -> ثابت, خاهر -> خواهر.
+/// Typographic rules (Arabic ي/ك, double spaces, space before punctuation,
+/// Persian punctuation) follow Persian-Typo-Fixer/Desktop by TheGreatAzizi
+/// (MIT; see THIRD_PARTY_NOTICES.md). Everything is suggestion-only: the
+/// popup shows it and Tab applies it, nothing is auto-fixed.
 sealed class PersianRules
 {
     const string Z = "\u200c";                       // half-space (ZWNJ)
@@ -20,6 +29,10 @@ sealed class PersianRules
     readonly HashSet<string> loose, wine, half, pairs, keep;
     readonly Dictionary<string, HashSet<string>> tails = new();
     readonly Dictionary<string, string> wrong, miWrong, near = new(), joined = new();
+    /// Known correct words: corrections the rules themselves produce.
+    readonly HashSet<string> correct = new();
+    /// Common Persian words by frequency rank (fa_50k.txt, lower = commoner).
+    readonly Dictionary<string, int> faRank = new();
     // Compiled once: Fix runs inside the low-level keyboard hook, where
     // Windows silently drops a hook that takes too long (~300 ms).
     static readonly Regex MarksRe = new("[" + M + "]", RegexOptions.Compiled);
@@ -34,6 +47,9 @@ sealed class PersianRules
     static readonly Regex SplitRe = new("(" + W + "(?:" + Z + W + ")*)", RegexOptions.Compiled);
     static readonly Regex DigitBeforeRe = new("[0-9۰-۹٠-٩][ \u00a0]$", RegexOptions.Compiled);
     static readonly Regex DigitAfterRe = new("^[ \u00a0][0-9۰-۹٠-٩]", RegexOptions.Compiled);
+    static readonly Regex DoubleSpaceRe = new("[ \u00a0]{2,}", RegexOptions.Compiled);
+    static readonly Regex SpaceBeforePunctRe = new("[ \u00a0]+(?=[،؛؟!.:])", RegexOptions.Compiled);
+    static readonly Regex LatinPunctRe = new("(?<=[ء-ی\u200c])[?,;]", RegexOptions.Compiled);
 
     public bool Loaded { get; }
 
@@ -65,6 +81,24 @@ sealed class PersianRules
             }
             foreach (var e in r.GetProperty("half_near").EnumerateArray())
                 joined[e[0].GetString() + Z + e[1].GetString()] = e[2].GetString()!;
+            foreach (var v in wrong.Values) if (v.Length > 0) correct.Add(Bare(v));
+            foreach (var v in miWrong.Values) if (v.Length > 0) correct.Add(Bare(v));
+            foreach (var v in near.Values) correct.Add(Bare(v));
+            foreach (var v in joined.Values) correct.Add(Bare(v));
+            foreach (var v in loose) correct.Add(v);
+            foreach (var v in wine) correct.Add(v);
+            foreach (var v in half) correct.Add(v);
+            var faPath = Path.Combine(directory, "fa_50k.txt");
+            if (File.Exists(faPath))
+            {
+                int rank = 0;
+                foreach (var line in File.ReadLines(faPath))
+                {
+                    var w = Bare(line.Split(' ')[0]);
+                    if (w.Length > 0) faRank.TryAdd(w, rank);
+                    rank++;
+                }
+            }
             Loaded = wrong.Count > 0;
         }
         catch { Loaded = false; }
@@ -139,9 +173,11 @@ sealed class PersianRules
                 MiContextRe.IsMatch(Bare(all[Math.Max(0, at - 6)..at])))
             { fixedCount++; return mi; }
             if (at > 0 && all[at - 1] == '\u200c' && !half.Contains(b0)) return w;
-            if (!wrong.TryGetValue(b0, out var correction) || correction.Length == 0) return w;
-            fixedCount++;
-            return correction;
+            if (wrong.TryGetValue(b0, out var correction) && correction.Length > 0)
+            { fixedCount++; return correction; }
+            // Guess layer: unknown word, not a known correct word.
+            if (Guess(b0) is { } guess) { fixedCount++; return guess; }
+            return w;
         });
 
         // Half-spaces between words separated by a single space.
@@ -169,6 +205,60 @@ sealed class PersianRules
                 if (i > 1 && One(before)) { parts[i - 1] = Z; fixedCount++; }
             }
         }
-        return (string.Concat(parts), fixedCount);
+        text = string.Concat(parts);
+        // Typographic rules (Persian-Typo-Fixer, MIT): only in Persian text.
+        if (text.Any(c => c >= '\u0600' && c <= '\u06ff'))
+        {
+            text = DoubleSpaceRe.Replace(text, m => { fixedCount++; return " "; });
+            text = SpaceBeforePunctRe.Replace(text, m => { fixedCount++; return ""; });
+            text = LatinPunctRe.Replace(text, m =>
+            {
+                fixedCount++;
+                return m.Value switch { "?" => "؟", "," => "،", _ => "؛" };
+            });
+        }
+        return (text, fixedCount);
+    }
+
+    // Same-sound letter groups: swapping inside a group is a cheap edit.
+    static readonly string[] SoundGroups = ["زذضظ", "سصث", "تط", "هح", "غق", "اعآ", "یيى", "کك"];
+    // Letters whose omission is a cheap edit (خواهر typed خاهر).
+    const string SoftLetters = "وایها";
+
+    bool KnownCorrect(string w) =>
+        correct.Contains(w) || (faRank.TryGetValue(w, out var r) && r < 30000);
+
+    /// Nearest common word for an unknown word, or null. Only cheap edits
+    /// (cost <= 2) count, ranked by cost then frequency, so names and rare
+    /// correct words are usually left alone. Candidate generation is a few
+    /// hundred hash lookups at most: safe inside the keyboard hook.
+    string? Guess(string w)
+    {
+        if (w.Length < 4 || faRank.Count == 0 || KnownCorrect(w)) return null;
+        string? best = null;
+        int bestScore = int.MaxValue;
+        void Consider(string candidate, int cost)
+        {
+            if (candidate == w || !faRank.TryGetValue(candidate, out var rank) || rank >= 20000) return;
+            int score = cost * 100000 + rank;
+            if (score < bestScore) { bestScore = score; best = candidate; }
+        }
+        // Same-sound substitution (سابت -> ثابت).
+        for (int i = 0; i < w.Length; i++)
+            foreach (var group in SoundGroups)
+                if (group.Contains(w[i]))
+                    foreach (char c in group)
+                        if (c != w[i]) Consider(w[..i] + c + w[(i + 1)..], 1);
+        // Missing soft letter (خاستم -> خواستم, خاهر -> خواهر).
+        for (int i = 0; i <= w.Length; i++)
+            foreach (char c in SoftLetters)
+                Consider(w[..i] + c + w[i..], 2);
+        // Extra soft letter.
+        for (int i = 0; i < w.Length; i++)
+            if (SoftLetters.Contains(w[i])) Consider(w[..i] + w[(i + 1)..], 2);
+        // Swapped neighbours.
+        for (int i = 0; i + 1 < w.Length; i++)
+            if (w[i] != w[i + 1]) Consider(w[..i] + w[i + 1] + w[i] + w[(i + 2)..], 2);
+        return best;
     }
 }
