@@ -1,0 +1,44 @@
+name: CI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish Windows x64
+        shell: pwsh
+        run: |
+          dotnet publish windows/LayoutFixer.Windows.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
+            -o "dist/LayoutFixer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Persian rules self-test
+        shell: pwsh
+        run: |
+          $exe = "dist/LayoutFixer/LayoutFixer.exe"
+          $cases = @(
+            @("کتاب ها را روی میز گزاشتم", "کتاب‌ها را روی میز گذاشتم"),
+            @("خاهر من می خواست بیاید ولی حاظر نبود", "خواهر من می‌خواست بیاید ولی حاضر نبود"),
+            @("سلام، دیروز نامه ات رسید", "سلام، دیروز نامه ات رسید"),
+            @("می روم و بزرگ تر می شوم", "می‌روم و بزرگ‌تر می‌شوم"),
+            @("چرخه حیاط", "چرخه حیات")
+          )
+          foreach ($c in $cases) {
+            $p = Start-Process $exe -ArgumentList @("--test-fa", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow
+            Write-Host "$($c[0]) => exit $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { exit 1 }
+          }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path "dist/LayoutFixer" -DestinationPath "dist/LayoutFixer-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LayoutFixer-Windows-x64
+          path: dist/LayoutFixer-Windows-x64.zip

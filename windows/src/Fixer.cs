@@ -14,10 +14,12 @@ sealed class Fixer
     static readonly HashSet<uint> ModifierKeys = [0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5];
 
     readonly Dictionaries dicts;
+    readonly PersianRules persian;
     readonly Popup popup;
     readonly Control ui;
     readonly System.Windows.Forms.Timer hideTimer = new() { Interval = 10_000 };
     public bool Enabled = true;
+    public bool PersianEnabled = true;
 
     List<Key> word = [];
     /// The word finished just before `word`, if only a single space separates them.
@@ -26,10 +28,16 @@ sealed class Fixer
     List<Key> run = [];
     IntPtr runHkl;
     int runWords;
+    /// True while the popup is a Persian spelling/half-space suggestion
+    /// (Ghalatyab rules) rather than a wrong-layout one. No layout switch.
+    bool persianRun;
+    /// Recent typed keystrokes (words and spaces), for Persian context rules.
+    List<Key> recent = [];
 
-    public Fixer(Dictionaries dicts, Popup popup, Control ui)
+    public Fixer(Dictionaries dicts, PersianRules persian, Popup popup, Control ui)
     {
         this.dicts = dicts;
+        this.persian = persian;
         this.popup = popup;
         this.ui = ui;
         hideTimer.Tick += (_, _) => Reset();
@@ -40,6 +48,8 @@ sealed class Fixer
         word.Clear();
         previous.Clear();
         run.Clear();
+        recent.Clear();
+        persianRun = false;
         runHkl = IntPtr.Zero;
         runWords = 0;
         hideTimer.Stop();
@@ -64,6 +74,7 @@ sealed class Fixer
         if (vk == VK_BACK)
         {
             if (word.Count > 0) word.RemoveAt(word.Count - 1);
+            if (recent.Count > 0) recent.RemoveAt(recent.Count - 1);
             if (run.Count > 0)
             {
                 run.RemoveAt(run.Count - 1);
@@ -73,7 +84,20 @@ sealed class Fixer
         }
         if (vk == VK_SPACE)
         {
+            // Shift+Space on the Persian layout types a half-space (ZWNJ):
+            // that is part of the word, not a word break.
+            bool shiftDown = Native.IsDown(0x10);
+            if (shiftDown && Layouts.Current() is { Lang: "fa" } fa &&
+                fa.Character(vk, k.scanCode, true) == "\u200c")
+            {
+                var zwnj = new Key(vk, k.scanCode, true, "\u200c");
+                word.Add(zwnj);
+                recent.Add(zwnj);
+                if (run.Count > 0) { run.Add(zwnj); Refresh(); }
+                return false;
+            }
             var space = new Key(vk, k.scanCode, false, " ");
+            recent.Add(space);
             if (run.Count > 0) run.Add(space);
             FinishWord(space);
             return false;
@@ -85,6 +109,8 @@ sealed class Fixer
         if (string.IsNullOrEmpty(typed) || typed.Any(char.IsControl)) { Reset(); return false; }
         var key = new Key(vk, k.scanCode, shift, typed);
         word.Add(key);
+        recent.Add(key);
+        TrimRecent();
         if (run.Count > 0) { run.Add(key); Refresh(); }
         return false;
     }
@@ -112,12 +138,57 @@ sealed class Fixer
                 runWords = 1;
                 Refresh();
             }
+            else if (PersianEnabled && current.Lang == "fa")
+            {
+                CheckPersian(current);
+            }
         }
         finally
         {
             word.Clear();
             previous = finished;
         }
+    }
+
+    void TrimRecent()
+    {
+        // Keep only the last few words of context for the Persian rules.
+        while (recent.Count > 0 && recent.Sum(k => k.Typed.Length) > 240)
+        {
+            int cut = recent.FindIndex(k => k.Typed == " ");
+            if (cut < 0) break;
+            recent.RemoveRange(0, cut + 1);
+        }
+    }
+
+    /// Runs the Ghalatyab rules over the recent text. Suggests a fix only
+    /// when the correction touches the word just finished or the one before
+    /// it (half-space and neighbour rules), never older text.
+    void CheckPersian(Layout current)
+    {
+        if (!persian.Loaded) return;
+        var text = string.Concat(recent.Select(k => k.Typed));
+        var (fixedText, count) = persian.Fix(text);
+        if (count == 0 || fixedText == text) return;
+        int diff = 0;
+        while (diff < Math.Min(text.Length, fixedText.Length) && text[diff] == fixedText[diff]) diff++;
+        // Word starts in the typed text (it ends with the space just pressed).
+        var starts = new List<int> { 0 };
+        for (int i = 0; i < text.Length - 1; i++)
+            if (text[i] == ' ') starts.Add(i + 1);
+        int lastStart = starts[^1];
+        int prevStart = starts.Count > 1 ? starts[^2] : 0;
+        if (diff < prevStart) return; // an older mistake: already passed
+        int segmentStart = diff >= lastStart ? lastStart : prevStart;
+        // Map the character offset back to a keystroke index.
+        int pos = 0, keyIndex = 0;
+        while (keyIndex < recent.Count && pos < segmentStart)
+            pos += recent[keyIndex++].Typed.Length;
+        run = recent.Skip(keyIndex).ToList();
+        persianRun = true;
+        runHkl = current.Hkl;
+        runWords = 1;
+        Refresh();
     }
 
     bool LooksWrong(List<Key> keys, Layout current, Layout other, int minLetters = 3) =>
@@ -130,24 +201,51 @@ sealed class Fixer
 
     void Refresh()
     {
-        if (Layouts.Current() is not { } current || Layouts.Other(current) is not { } target) return;
         var typed = string.Concat(run.Select(k => k.Typed)).Trim();
-        popup.ShowSuggestion(typed, Convert(run, target).Trim(), current.Lang, target.Lang);
+        if (persianRun)
+        {
+            var fixedText = persian.Fix(string.Concat(run.Select(k => k.Typed))).Text.Trim();
+            if (fixedText == typed)
+            {
+                run.Clear();
+                persianRun = false;
+                hideTimer.Stop();
+                popup.HideIt();
+                return;
+            }
+            popup.ShowSuggestion(typed, fixedText, "fa", "fa", "غلط‌یاب");
+        }
+        else
+        {
+            if (Layouts.Current() is not { } current || Layouts.Other(current) is not { } target) return;
+            popup.ShowSuggestion(typed, Convert(run, target).Trim(), current.Lang, target.Lang);
+        }
         hideTimer.Stop();
         hideTimer.Start();
     }
 
     void Apply()
     {
-        if (Target() is not { } target) { Reset(); return; }
-        var text = Convert(run, target);
+        Layout? target = null;
+        string text;
+        if (persianRun)
+        {
+            text = persian.Fix(string.Concat(run.Select(k => k.Typed))).Text;
+        }
+        else
+        {
+            if (Target() is not { } t) { Reset(); return; }
+            target = t;
+            text = Convert(run, target);
+        }
         int deletes = run.Sum(k => new StringInfo(k.Typed).LengthInTextElements);
         var window = Native.GetForegroundWindow();
         Reset();
         // Inject after the hook returns, so the Tab is fully swallowed first.
         ui.BeginInvoke(() =>
         {
-            Native.PostMessage(window, Native.WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, target.Hkl);
+            if (target != null)
+                Native.PostMessage(window, Native.WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, target.Hkl);
             var inputs = new List<Native.INPUT>();
             for (int i = 0; i < deletes; i++) { inputs.Add(KeyInput((ushort)VK_BACK, 0, 0)); inputs.Add(KeyInput((ushort)VK_BACK, 0, Native.KEYEVENTF_KEYUP)); }
             foreach (char ch in text)

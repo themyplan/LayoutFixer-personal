@@ -21,3 +21,12 @@ list macOS ships as `/usr/share/dict/words`, bundled for Windows, where no such 
 - **Vazirmatn** by Saber Rastikerdar (https://github.com/rastikerdar/vazirmatn), licensed under the SIL Open Font License 1.1.
 
 Both are used only to render the demo video and are included unmodified, from the Fontsource packages.
+
+## windows/data/ghalatyab-rules.json and windows/src/PersianRules.cs
+
+Persian spelling and half-space rules from **Ghalatyab** by mallahyari
+(https://github.com/mallahyari/ghalatyab), licensed under the MIT License.
+The rule data file is included unmodified; PersianRules.cs is a C# port of
+Ghalatyab's docs/fix.js. The rules were derived by Ghalatyab from counts in
+Persian Wikipedia (CC BY-SA) checked against the Hazm and Lilak dictionaries;
+see Ghalatyab's THIRD_PARTY.md for details.

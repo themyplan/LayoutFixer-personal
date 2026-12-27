@@ -279,7 +279,7 @@ sealed class Popup : Form
     }
 
     /// `from` and `to` are language codes ("fa" / "en") shown in the badge.
-    public void ShowSuggestion(string typed, string suggestion, string from, string to)
+    public void ShowSuggestion(string typed, string suggestion, string from, string to, string? badgeText = null)
     {
         if (!Visible)
         {
@@ -288,7 +288,7 @@ sealed class Popup : Form
         }
         original = typed;
         fixedText = suggestion;
-        badge = $"{from.ToUpperInvariant()} → {to.ToUpperInvariant()}";
+        badge = badgeText ?? $"{from.ToUpperInvariant()} → {to.ToUpperInvariant()}";
         using (var g = CreateGraphics()) Size = Arrange(g).Size;
         ApplyShape();
         Invalidate();

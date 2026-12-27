@@ -12,6 +12,9 @@ static class Program
     {
         // LayoutFixer.exe --test "صشدف لقشذ"   checks detection without running the app.
         if (args.Length >= 2 && args[0] == "--test") return TestMode.Run(args[1]);
+        // LayoutFixer.exe --test-fa "کتاب ها را گزاشتم" ["کتاب‌ها را گذاشتم"]
+        if (args.Length >= 2 && args[0] == "--test-fa")
+            return PersianTestMode.Run(args[1], args.Length >= 3 ? args[2] : null);
 
         using var mutex = new Mutex(true, "LayoutFixer.SingleInstance", out bool first);
         if (!first) return 0;
@@ -30,6 +33,7 @@ sealed class TrayApp : ApplicationContext
     readonly Fixer fixer;
     readonly NotifyIcon tray;
     readonly ToolStripMenuItem enabledItem = new("Enabled") { Checked = true };
+    readonly ToolStripMenuItem persianItem = new("Persian spelling suggestions (Ghalatyab)") { Checked = true };
     readonly ToolStripMenuItem soundItem = new("Pop sound when a fix is suggested");
     readonly ToolStripMenuItem startupItem = new("Start with Windows");
     readonly ToolStripMenuItem layoutsItem = new("Add both an English and a Persian keyboard layout") { Enabled = false };
@@ -41,15 +45,18 @@ sealed class TrayApp : ApplicationContext
     public TrayApp()
     {
         _ = ui.Handle; // create the handle so BeginInvoke works
-        var dicts = new Dictionaries(Path.Combine(AppContext.BaseDirectory, "data"));
+        var dataDir = Path.Combine(AppContext.BaseDirectory, "data");
+        var dicts = new Dictionaries(dataDir);
+        var persian = new PersianRules(dataDir);
         var popup = new Popup { PopSound = Settings.PopSound };
-        fixer = new Fixer(dicts, popup, ui);
+        fixer = new Fixer(dicts, persian, popup, ui);
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("LayoutFixer") { Enabled = false });
         menu.Items.Add(layoutsItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(enabledItem);
+        menu.Items.Add(persianItem);
         menu.Items.Add(soundItem);
         menu.Items.Add(startupItem);
         soundItem.Checked = popup.PopSound;
@@ -62,6 +69,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit LayoutFixer", null, (_, _) => ExitThread());
         enabledItem.Click += (_, _) => { fixer.Enabled = enabledItem.Checked = !enabledItem.Checked; fixer.Reset(); };
+        persianItem.Click += (_, _) => { fixer.PersianEnabled = persianItem.Checked = !persianItem.Checked; fixer.Reset(); };
         startupItem.Click += (_, _) => SetStartWithWindows(!startupItem.Checked);
         menu.Opening += (_, _) =>
         {
@@ -164,5 +172,20 @@ static class TestMode
             Console.WriteLine($"{w} -> {converted}  {(fix ? "FIX" : shortFix ? "fix-if-next-is-wrong" : "ok")}");
         }
         return 0;
+    }
+}
+
+/// Command-line check of the Persian spelling/half-space rules (Ghalatyab data).
+static class PersianTestMode
+{
+    public static int Run(string text, string? expected)
+    {
+        Native.AttachConsole(-1);
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        var rules = new PersianRules(Path.Combine(AppContext.BaseDirectory, "data"));
+        if (!rules.Loaded) { Console.WriteLine("ghalatyab rules not loaded"); return 1; }
+        var (fixedText, count) = rules.Fix(text);
+        Console.WriteLine($"{text} -> {fixedText}  ({count} fixed)");
+        return expected == null || fixedText == expected ? 0 : 1;
     }
 }
