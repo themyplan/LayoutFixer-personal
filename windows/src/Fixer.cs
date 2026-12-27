@@ -71,7 +71,8 @@ sealed class Fixer
         // Ctrl+Shift+2 on the legacy Persian layout types a half-space (ZWNJ),
         // like Shift+Space on the standard layout: part of the word.
         if (vk == 0x32 && Native.IsDown(0x11) && Native.IsDown(0x10) &&
-            Layouts.Current() is { Lang: "fa" })
+            Layouts.Current() is { Lang: "fa" } faLegacy &&
+            faLegacy.Character(vk, k.scanCode, true, ctrl: true) == "\u200c")
         {
             var zwnj = new Key(vk, k.scanCode, true, "\u200c");
             word.Add(zwnj);
@@ -248,7 +249,7 @@ sealed class Fixer
     {
         var fixedFull = persian.Fix(prefix + runText).Text;
         var fixedPrefix = persian.Fix(prefix).Text;
-        return fixedFull.StartsWith(fixedPrefix) ? fixedFull[fixedPrefix.Length..] : null;
+        return fixedFull.StartsWith(fixedPrefix, StringComparison.Ordinal) ? fixedFull[fixedPrefix.Length..] : null;
     }
 
     bool LooksWrong(List<Key> keys, Layout current, Layout other, int minLetters = 3) =>

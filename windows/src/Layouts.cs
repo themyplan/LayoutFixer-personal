@@ -6,10 +6,11 @@ sealed record Layout(IntPtr Hkl, string Lang)
     public string DisplayName => Lang == "fa" ? "فارسی" : "English";
 
     /// The character this layout produces for a physical key.
-    public string? Character(uint vk, uint scan, bool shift)
+    public string? Character(uint vk, uint scan, bool shift, bool ctrl = false)
     {
         var keyState = new byte[256];
         if (shift) keyState[0x10] = 0x80;
+        if (ctrl) keyState[0x11] = 0x80;
         var buf = new char[8];
         // Flag 0x4: don't touch the keyboard's dead-key state while asking.
         int n = Native.ToUnicodeEx(vk, scan, keyState, buf, buf.Length, 0x4, Hkl);
