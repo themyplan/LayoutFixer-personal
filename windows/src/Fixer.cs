@@ -31,6 +31,11 @@ sealed class Fixer
     /// True while the popup is a Persian spelling/half-space suggestion
     /// (Ghalatyab rules) rather than a wrong-layout one. No layout switch.
     bool persianRun;
+    /// Typed context before the Persian run (previous words). The Ghalatyab
+    /// neighbour/keep rules need it: Fix must run on prefix+run, never on
+    /// the run alone, or e.g. چرخه حیاط loses its correction and
+    /// باج می گزارم is wrongly "fixed" to می‌گذارم.
+    string persianPrefix = "";
     /// Recent typed keystrokes (words and spaces), for Persian context rules.
     List<Key> recent = [];
 
@@ -50,6 +55,7 @@ sealed class Fixer
         run.Clear();
         recent.Clear();
         persianRun = false;
+        persianPrefix = "";
         runHkl = IntPtr.Zero;
         runWords = 0;
         hideTimer.Stop();
@@ -62,6 +68,17 @@ sealed class Fixer
         if (!Enabled) return false;
         uint vk = k.vkCode;
         if (ModifierKeys.Contains(vk)) return false;
+        // Ctrl+Shift+2 on the legacy Persian layout types a half-space (ZWNJ),
+        // like Shift+Space on the standard layout: part of the word.
+        if (vk == 0x32 && Native.IsDown(0x11) && Native.IsDown(0x10) &&
+            Layouts.Current() is { Lang: "fa" })
+        {
+            var zwnj = new Key(vk, k.scanCode, true, "\u200c");
+            word.Add(zwnj);
+            recent.Add(zwnj);
+            if (run.Count > 0) { run.Add(zwnj); Refresh(); }
+            return false;
+        }
         if (Native.IsDown(0x11) || Native.IsDown(0x12) || Native.IsDown(0x5B) || Native.IsDown(0x5C)) { Reset(); return false; }
 
         if (vk == VK_TAB)
@@ -168,27 +185,70 @@ sealed class Fixer
     {
         if (!persian.Loaded) return;
         var text = string.Concat(recent.Select(k => k.Typed));
+        var (suggestion, trimTo) = SuggestPersian(persian, text);
+        if (suggestion == null)
+        {
+            // An older mistake only: drop it from the context so it cannot
+            // block suggestions for the rest of the sentence.
+            if (trimTo > 0)
+            {
+                int pos = 0, keyIndex = 0;
+                while (keyIndex < recent.Count && pos < trimTo)
+                    pos += recent[keyIndex++].Typed.Length;
+                recent.RemoveRange(0, keyIndex);
+            }
+            return;
+        }
+        int segmentStart = suggestion.Prefix.Length;
+        int p = 0, ki = 0;
+        while (ki < recent.Count && p < segmentStart)
+            p += recent[ki++].Typed.Length;
+        run = recent.Skip(ki).ToList();
+        persianPrefix = suggestion.Prefix;
+        persianRun = true;
+        runHkl = current.Hkl;
+        runWords = 1;
+        Refresh();
+    }
+
+    internal readonly record struct PersianSuggestion(string Prefix, string Run, string FixedRun);
+
+    /// Pure core of CheckPersian, also used by --test-fa-live. `text` is the
+    /// recent typed text ending with the space just pressed. Returns the
+    /// suggestion (context prefix + run + corrected run) or null; TrimTo is
+    /// the offset to drop from the context when only an older word is wrong.
+    internal static (PersianSuggestion? Suggestion, int TrimTo) SuggestPersian(PersianRules persian, string text)
+    {
         var (fixedText, count) = persian.Fix(text);
-        if (count == 0 || fixedText == text) return;
+        if (count == 0 || fixedText == text) return (null, 0);
         int diff = 0;
         while (diff < Math.Min(text.Length, fixedText.Length) && text[diff] == fixedText[diff]) diff++;
-        // Word starts in the typed text (it ends with the space just pressed).
         var starts = new List<int> { 0 };
         for (int i = 0; i < text.Length - 1; i++)
             if (text[i] == ' ') starts.Add(i + 1);
         int lastStart = starts[^1];
         int prevStart = starts.Count > 1 ? starts[^2] : 0;
-        if (diff < prevStart) return; // an older mistake: already passed
+        // Even when the first difference is an older word, a correction in
+        // the last two words must still be suggested (no sentence lockup).
         int segmentStart = diff >= lastStart ? lastStart : prevStart;
-        // Map the character offset back to a keystroke index.
-        int pos = 0, keyIndex = 0;
-        while (keyIndex < recent.Count && pos < segmentStart)
-            pos += recent[keyIndex++].Typed.Length;
-        run = recent.Skip(keyIndex).ToList();
-        persianRun = true;
-        runHkl = current.Hkl;
-        runWords = 1;
-        Refresh();
+        string prefix = text[..segmentStart];
+        string runText = text[segmentStart..];
+        var fixedRun = FixedRun(persian, prefix, runText);
+        if (fixedRun == null || fixedRun == runText)
+            return (null, diff < prevStart ? prevStart : 0);
+        return (new PersianSuggestion(prefix, runText, fixedRun), 0);
+    }
+
+    /// Corrects prefix+run together (neighbour/keep rules need the left
+    /// context) and returns only the corrected run part. The prefix itself
+    /// is never replaced, so its own corrections are only used to locate
+    /// where the run part starts in the corrected text. Null when that
+    /// boundary cannot be located safely.
+    internal static string? FixedRun(PersianRules persian, string prefix, string runText)
+    {
+        var fixedFull = persian.Fix(prefix + runText).Text;
+        var fixedPrefix = persian.Fix(prefix).Text;
+        return fixedFull.StartsWith(fixedPrefix) ? fixedFull[fixedPrefix.Length..] : null;
     }
 
     bool LooksWrong(List<Key> keys, Layout current, Layout other, int minLetters = 3) =>
@@ -204,11 +264,13 @@ sealed class Fixer
         var typed = string.Concat(run.Select(k => k.Typed)).Trim();
         if (persianRun)
         {
-            var fixedText = persian.Fix(string.Concat(run.Select(k => k.Typed))).Text.Trim();
-            if (fixedText == typed)
+            var fixedRun = FixedRun(persian, persianPrefix, string.Concat(run.Select(k => k.Typed)));
+            var fixedText = fixedRun?.Trim();
+            if (fixedText == null || fixedText == typed)
             {
                 run.Clear();
                 persianRun = false;
+                persianPrefix = "";
                 hideTimer.Stop();
                 popup.HideIt();
                 return;
@@ -230,7 +292,9 @@ sealed class Fixer
         string text;
         if (persianRun)
         {
-            text = persian.Fix(string.Concat(run.Select(k => k.Typed))).Text;
+            var fixedRun = FixedRun(persian, persianPrefix, string.Concat(run.Select(k => k.Typed)));
+            if (fixedRun == null) { Reset(); return; }
+            text = fixedRun;
         }
         else
         {

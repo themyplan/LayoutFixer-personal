@@ -15,6 +15,10 @@ static class Program
         // LayoutFixer.exe --test-fa "کتاب ها را گزاشتم" ["کتاب‌ها را گذاشتم"]
         if (args.Length >= 2 && args[0] == "--test-fa")
             return PersianTestMode.Run(args[1], args.Length >= 3 ? args[2] : null);
+        // --test-fa-live simulates live typing (text + trailing space) through
+        // Fixer.SuggestPersian, the path the popup actually uses.
+        if (args.Length >= 2 && args[0] == "--test-fa-live")
+            return PersianTestMode.RunLive(args[1], args.Length >= 3 ? args[2] : null);
 
         using var mutex = new Mutex(true, "LayoutFixer.SingleInstance", out bool first);
         if (!first) return 0;
@@ -187,5 +191,20 @@ static class PersianTestMode
         var (fixedText, count) = rules.Fix(text);
         Console.WriteLine($"{text} -> {fixedText}  ({count} fixed)");
         return expected == null || fixedText == expected ? 0 : 1;
+    }
+
+    /// Live-typing path: the suggestion must survive Fixer.SuggestPersian
+    /// (left context kept), not just PersianRules.Fix on the whole sentence.
+    /// Expected is the full corrected text, or "none" for no suggestion.
+    public static int RunLive(string text, string? expected)
+    {
+        Native.AttachConsole(-1);
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        var rules = new PersianRules(Path.Combine(AppContext.BaseDirectory, "data"));
+        if (!rules.Loaded) { Console.WriteLine("ghalatyab rules not loaded"); return 1; }
+        var (suggestion, _) = Fixer.SuggestPersian(rules, text + " ");
+        string result = suggestion == null ? "none" : (suggestion.Value.Prefix + suggestion.Value.FixedRun).Trim();
+        Console.WriteLine($"{text} -> {result}");
+        return expected == null || result == expected ? 0 : 1;
     }
 }

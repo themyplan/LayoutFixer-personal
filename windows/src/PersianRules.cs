@@ -20,14 +20,27 @@ sealed class PersianRules
     readonly HashSet<string> loose, wine, half, pairs, keep;
     readonly Dictionary<string, HashSet<string>> tails = new();
     readonly Dictionary<string, string> wrong, miWrong, near = new(), joined = new();
-    readonly List<string> ends;
+    // Compiled once: Fix runs inside the low-level keyboard hook, where
+    // Windows silently drops a hook that takes too long (~300 ms).
+    static readonly Regex MarksRe = new("[" + M + "]", RegexOptions.Compiled);
+    static readonly Regex LastRe = new("([" + L + M + "]+)[ \u00a0]$", RegexOptions.Compiled);
+    static readonly Regex FirstRe = new("^[ \u00a0]([" + L + M + "]+)", RegexOptions.Compiled);
+    static readonly Regex ArabicRe = new("[" + L + M + "]*[يك][" + L + M + "]*", RegexOptions.Compiled);
+    static readonly Regex WordRe = new("(?<![" + L + M + "])" + W + "(?![" + L + Z + "])", RegexOptions.Compiled);
+    static readonly Regex JoinedRe = new("([" + L + M + "]+)" + Z + "$", RegexOptions.Compiled);
+    static readonly Regex OwnRe = new("ن?می[ \u00a0\u200c]$", RegexOptions.Compiled);
+    static readonly Regex KeepPrefixRe = new("^(ن?می|ب|ن)", RegexOptions.Compiled);
+    static readonly Regex MiContextRe = new("(^|[^ء-ی\u200cپچژکگ])ن?می[ \u00a0\u200c]$", RegexOptions.Compiled);
+    static readonly Regex SplitRe = new("(" + W + "(?:" + Z + W + ")*)", RegexOptions.Compiled);
+    static readonly Regex DigitBeforeRe = new("[0-9۰-۹٠-٩][ \u00a0]$", RegexOptions.Compiled);
+    static readonly Regex DigitAfterRe = new("^[ \u00a0][0-9۰-۹٠-٩]", RegexOptions.Compiled);
 
     public bool Loaded { get; }
 
     public PersianRules(string directory)
     {
         loose = []; wine = []; half = []; pairs = []; keep = [];
-        wrong = []; miWrong = []; ends = [];
+        wrong = []; miWrong = [];
         try
         {
             var path = Path.Combine(directory, "ghalatyab-rules.json");
@@ -39,7 +52,6 @@ sealed class PersianRules
             foreach (var e in r.GetProperty("after_half").EnumerateArray()) half.Add(e.GetString()!);
             foreach (var p in r.GetProperty("after").EnumerateObject())
             {
-                ends.Add(p.Name);
                 tails[p.Name] = [.. p.Value.EnumerateArray().Select(e => e.GetString()!)];
             }
             foreach (var p in r.GetProperty("wrong").EnumerateObject()) wrong[p.Name] = p.Value.GetString() ?? "";
@@ -59,7 +71,7 @@ sealed class PersianRules
     }
 
     static string Bare(string w) =>
-        Regex.Replace(w, "[" + M + "]", "").Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک');
+        MarksRe.Replace(w, "").Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک');
 
     bool After(string w, string e)
     {
@@ -70,13 +82,13 @@ sealed class PersianRules
 
     static string Last(string s)
     {
-        var m = Regex.Match(s, "([" + L + M + "]+)[ \u00a0]$");
+        var m = LastRe.Match(s);
         return m.Success ? Bare(m.Groups[1].Value) : "";
     }
 
     static string First(string s)
     {
-        var m = Regex.Match(s, "^[ \u00a0]([" + L + M + "]+)");
+        var m = FirstRe.Match(s);
         return m.Success ? Bare(m.Groups[1].Value) : "";
     }
 
@@ -88,7 +100,7 @@ sealed class PersianRules
         int fixedCount = 0;
 
         // Arabic ي/ك, except in Arabic text.
-        text = Regex.Replace(text, "[" + L + M + "]*[يك][" + L + M + "]*", m =>
+        text = ArabicRe.Replace(text, m =>
         {
             int at = m.Index, w = m.Length;
             var around = text[Math.Max(0, at - 48)..Math.Min(text.Length, at + w + 48)];
@@ -98,7 +110,7 @@ sealed class PersianRules
         });
 
         // Misspellings and neighbour rules.
-        text = Regex.Replace(text, "(?<![" + L + M + "])" + W + "(?![" + L + Z + "])", m =>
+        text = WordRe.Replace(text, m =>
         {
             string all = text, w = m.Value;
             int at = m.Index;
@@ -114,27 +126,26 @@ sealed class PersianRules
             }
             if (at > 0 && all[at - 1] == '\u200c')
             {
-                var cm = Regex.Match(left, "([" + L + M + "]+)" + Z + "$");
+                var cm = JoinedRe.Match(left);
                 string c = cm.Success ? Bare(cm.Groups[1].Value) : "";
                 for (int i = 0; i < c.Length - 1; i++)
                     if (joined.TryGetValue(c[i..] + Z + b0, out var b)) { fixedCount++; return b; }
             }
-            string own = Regex.Replace(left, "ن?می[ \u00a0\u200c]$", "");
+            string own = OwnRe.Replace(left, "");
             if (keep.Contains(Last(own) + " " + b0) ||
-                keep.Contains(Last(left) + " " + Regex.Replace(b0, "^(ن?می|ب|ن)", "")))
+                keep.Contains(Last(left) + " " + KeepPrefixRe.Replace(b0, "")))
                 return w;
             if (miWrong.TryGetValue(b0, out var mi) &&
-                Regex.IsMatch(Bare(all[Math.Max(0, at - 6)..at]),
-                    "(^|[^ء-ی\u200cپچژکگ])ن?می[ \u00a0\u200c]$"))
+                MiContextRe.IsMatch(Bare(all[Math.Max(0, at - 6)..at])))
             { fixedCount++; return mi; }
-            if (at > 0 && all[at - 1] == '\u200c' && !half.Contains(Bare(w))) return w;
-            if (!wrong.TryGetValue(Bare(w), out var correction) || correction.Length == 0) return w;
+            if (at > 0 && all[at - 1] == '\u200c' && !half.Contains(b0)) return w;
+            if (!wrong.TryGetValue(b0, out var correction) || correction.Length == 0) return w;
             fixedCount++;
             return correction;
         });
 
         // Half-spaces between words separated by a single space.
-        var parts = Regex.Split(text, "(" + W + "(?:" + Z + W + ")*)");
+        var parts = SplitRe.Split(text);
         for (int i = 1; i < parts.Length; i += 2)
         {
             string w = Bare(parts[i]);
@@ -145,8 +156,8 @@ sealed class PersianRules
             if (w == "می" || w == "نمی")
             {
                 bool own = parts[i].StartsWith("مِ") ||
-                    (w == "می" && (Regex.IsMatch(before, "[0-9۰-۹٠-٩][ \u00a0]$") ||
-                                   Regex.IsMatch(gap, "^[ \u00a0][0-9۰-۹٠-٩]") ||
+                    (w == "می" && (DigitBeforeRe.IsMatch(before) ||
+                                   DigitAfterRe.IsMatch(gap) ||
                                    (next != null && One(gap) && wine.Contains(Bare(next)))));
                 if (own) continue;
                 if (next != null && One(gap)) { parts[i + 1] = Z; fixedCount++; }

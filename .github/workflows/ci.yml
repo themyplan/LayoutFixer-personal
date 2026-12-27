@@ -35,6 +35,18 @@ jobs:
             Write-Host "$($c[0]) => exit $($p.ExitCode)"
             if ($p.ExitCode -ne 0) { exit 1 }
           }
+          # Live-typing path (Fixer.SuggestPersian): neighbour rule, keep rule,
+          # and no lockup after an older mistake in the same sentence.
+          $live = @(
+            @("چرخه حیاط", "چرخه حیات"),
+            @("باج می گزارم", "باج می‌گزارم"),
+            @("چرخه حیاط بود و من گزاشتم", "چرخه حیاط بود و من گذاشتم")
+          )
+          foreach ($c in $live) {
+            $p = Start-Process $exe -ArgumentList @("--test-fa-live", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow
+            Write-Host "live: $($c[0]) => exit $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { exit 1 }
+          }
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path "dist/LayoutFixer" -DestinationPath "dist/LayoutFixer-Windows-x64.zip"
