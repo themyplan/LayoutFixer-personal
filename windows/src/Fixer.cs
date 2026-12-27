@@ -200,12 +200,12 @@ sealed class Fixer
             }
             return;
         }
-        int segmentStart = suggestion.Prefix.Length;
+        int segmentStart = suggestion.Value.Prefix.Length;
         int p = 0, ki = 0;
         while (ki < recent.Count && p < segmentStart)
             p += recent[ki++].Typed.Length;
         run = recent.Skip(ki).ToList();
-        persianPrefix = suggestion.Prefix;
+        persianPrefix = suggestion.Value.Prefix;
         persianRun = true;
         runHkl = current.Hkl;
         runWords = 1;
