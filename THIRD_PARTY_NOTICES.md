@@ -42,3 +42,11 @@ MIT License. Reimplemented in C#; no code copied verbatim.
 
 The guess layer's dictionary is the fa_50k.txt frequency list above
 (FrequencyWords, CC BY-SA 4.0), already shipped for layout detection.
+
+## windows/data/hazm-words.dat
+
+Persian word list from **Hazm** by Roshan Research
+(https://github.com/roshan-research/hazm), via Ghalatyab's
+`sources/hazm-words.dat`, licensed under the MIT License.
+Included unmodified; used so valid Persian words are never
+offered a guess correction.

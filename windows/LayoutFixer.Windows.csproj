@@ -26,6 +26,7 @@
     <Content Include="..\Resources\fa_50k.txt" Link="data\fa_50k.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="data\words.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Ghalatyab Persian spelling/half-space rule data (MIT, see THIRD_PARTY_NOTICES.md). -->
+    <Content Include="data\hazm-words.dat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="data\ghalatyab-rules.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

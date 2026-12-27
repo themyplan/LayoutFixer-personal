@@ -50,7 +50,12 @@ jobs:
             @("سلام  دوست", "سلام دوست"),
             @("سلام ، دوست", "سلام، دوست"),
             # Known correct words and names stay untouched.
-            @("محمد کتاب را خواند", "none")
+            @("محمد کتاب را خواند", "none"),
+            # Names and valid words must not be guessed at.
+            @("شیما و کیوان و فریبا و کیارش آمدند", "none"),
+            @("جعفری آمد", "none"),
+            @("سلام , دوست", "سلام، دوست"),
+            @("فایل .env را باز کن", "none")
           )
           foreach ($c in $live) {
             $p = Start-Process $exe -ArgumentList @("--test-fa-live", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow

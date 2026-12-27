@@ -13,8 +13,9 @@ namespace LayoutFixer;
 /// On top of that, a conservative guess layer: a word the rules do not know
 /// and that is not a known correct word (fa_50k frequency list, already
 /// shipped for layout detection) gets the nearest common word suggested
-/// when the edit is cheap (same-sound letter, missing و/ا/ی/ه, swapped
-/// letters) -- e.g. خاستم -> خواستم, سابت -> ثابت, خاهر -> خواهر.
+/// when the edit is cheap (same-sound letter, missing و after خ, swapped
+/// letters in a common word) -- e.g. خاستم -> خواستم, سابت -> ثابت,
+/// خاهر -> خواهر. Valid words (Hazm word list) and names are left alone.
 /// Typographic rules (Arabic ي/ك, double spaces, space before punctuation,
 /// Persian punctuation) follow Persian-Typo-Fixer/Desktop by TheGreatAzizi
 /// (MIT; see THIRD_PARTY_NOTICES.md). Everything is suggestion-only: the
@@ -48,7 +49,9 @@ sealed class PersianRules
     static readonly Regex DigitBeforeRe = new("[0-9۰-۹٠-٩][ \u00a0]$", RegexOptions.Compiled);
     static readonly Regex DigitAfterRe = new("^[ \u00a0][0-9۰-۹٠-٩]", RegexOptions.Compiled);
     static readonly Regex DoubleSpaceRe = new("[ \u00a0]{2,}", RegexOptions.Compiled);
-    static readonly Regex SpaceBeforePunctRe = new("[ \u00a0]+(?=[،؛؟!.:])", RegexOptions.Compiled);
+    // . and : are excluded: "فایل .env" and "ساعت ۱۲ : ۳۰" must stay untouched.
+    static readonly Regex SpaceBeforePunctRe = new("[ \u00a0]+(?=[،؛؟!])", RegexOptions.Compiled);
+    static readonly Regex SpaceBeforeLatinPunctRe = new("(?<=[ء-ی\u200c])[ \u00a0]+(?=[,;?])", RegexOptions.Compiled);
     static readonly Regex LatinPunctRe = new("(?<=[ء-ی\u200c])[?,;]", RegexOptions.Compiled);
 
     public bool Loaded { get; }
@@ -99,6 +102,14 @@ sealed class PersianRules
                     rank++;
                 }
             }
+            // Real Persian word list (Hazm, MIT): valid words are never guessed at.
+            var hazmPath = Path.Combine(directory, "hazm-words.dat");
+            if (File.Exists(hazmPath))
+                foreach (var line in File.ReadLines(hazmPath))
+                {
+                    var w = Bare(line.Split('\t')[0]);
+                    if (w.Length > 0) correct.Add(w);
+                }
             Loaded = wrong.Count > 0;
         }
         catch { Loaded = false; }
@@ -173,8 +184,18 @@ sealed class PersianRules
                 MiContextRe.IsMatch(Bare(all[Math.Max(0, at - 6)..at])))
             { fixedCount++; return mi; }
             if (at > 0 && all[at - 1] == '\u200c' && !half.Contains(b0)) return w;
-            if (wrong.TryGetValue(b0, out var correction) && correction.Length > 0)
-            { fixedCount++; return correction; }
+            if (wrong.TryGetValue(b0, out var correction))
+            {
+                // Empty correction = Ghalatyab marked it unsafe to fix.
+                // Only a same-sound guess at a very common word may still
+                // be suggested (سابت -> ثابت); nothing riskier.
+                if (correction.Length == 0)
+                {
+                    if (Guess(b0, strict: true) is { } safe) { fixedCount++; return safe; }
+                    return w;
+                }
+                fixedCount++; return correction;
+            }
             // Guess layer: unknown word, not a known correct word.
             if (Guess(b0) is { } guess) { fixedCount++; return guess; }
             return w;
@@ -211,6 +232,7 @@ sealed class PersianRules
         {
             text = DoubleSpaceRe.Replace(text, m => { fixedCount++; return " "; });
             text = SpaceBeforePunctRe.Replace(text, m => { fixedCount++; return ""; });
+            text = SpaceBeforeLatinPunctRe.Replace(text, m => { fixedCount++; return ""; });
             text = LatinPunctRe.Replace(text, m =>
             {
                 fixedCount++;
@@ -221,9 +243,9 @@ sealed class PersianRules
     }
 
     // Same-sound letter groups: swapping inside a group is a cheap edit.
-    static readonly string[] SoundGroups = ["زذضظ", "سصث", "تط", "هح", "غق", "اعآ", "یيى", "کك"];
-    // Letters whose omission is a cheap edit (خواهر typed خاهر).
-    const string SoftLetters = "وایها";
+    static readonly string[] SoundGroups = ["زذضظ", "سصث", "تط", "هح", "غق"];
+    // اعآ swaps are riskier (جعفری -> جافری): higher cost, common words only.
+    const string RiskyGroup = "اعآ";
 
     bool KnownCorrect(string w) =>
         correct.Contains(w) || (faRank.TryGetValue(w, out var r) && r < 30000);
@@ -232,33 +254,39 @@ sealed class PersianRules
     /// (cost <= 2) count, ranked by cost then frequency, so names and rare
     /// correct words are usually left alone. Candidate generation is a few
     /// hundred hash lookups at most: safe inside the keyboard hook.
-    string? Guess(string w)
+    string? Guess(string w, bool strict = false)
     {
         if (w.Length < 4 || faRank.Count == 0 || KnownCorrect(w)) return null;
         string? best = null;
         int bestScore = int.MaxValue;
         void Consider(string candidate, int cost)
         {
-            if (candidate == w || !faRank.TryGetValue(candidate, out var rank) || rank >= 20000) return;
+            if (candidate == w || !faRank.TryGetValue(candidate, out var rank) ||
+                rank >= (strict ? 2000 : 20000)) return;
             int score = cost * 100000 + rank;
             if (score < bestScore) { bestScore = score; best = candidate; }
         }
         // Same-sound substitution (سابت -> ثابت).
         for (int i = 0; i < w.Length; i++)
+        {
             foreach (var group in SoundGroups)
                 if (group.Contains(w[i]))
                     foreach (char c in group)
                         if (c != w[i]) Consider(w[..i] + c + w[(i + 1)..], 1);
-        // Missing soft letter (خاستم -> خواستم, خاهر -> خواهر).
-        for (int i = 0; i <= w.Length; i++)
-            foreach (char c in SoftLetters)
-                Consider(w[..i] + c + w[i..], 2);
-        // Extra soft letter.
-        for (int i = 0; i < w.Length; i++)
-            if (SoftLetters.Contains(w[i])) Consider(w[..i] + w[(i + 1)..], 2);
-        // Swapped neighbours.
-        for (int i = 0; i + 1 < w.Length; i++)
-            if (w[i] != w[i + 1]) Consider(w[..i] + w[i + 1] + w[i] + w[(i + 2)..], 2);
+            if (!strict && RiskyGroup.Contains(w[i]))
+                foreach (char c in RiskyGroup)
+                    if (c != w[i] && faRank.TryGetValue(w[..i] + c + w[(i + 1)..], out var rr) && rr < 5000)
+                        Consider(w[..i] + c + w[(i + 1)..], 2);
+        }
+        // Missing و after خ only (خاستم -> خواستم, خاهر -> خواهر). Free
+        // soft-letter insertion/deletion guessed at names (شیما -> شما,
+        // فریبا -> فریب), so it is deliberately not offered.
+        for (int i = 0; i + 1 < w.Length && !strict; i++)
+            if (w[i] == 'خ') Consider(w[..(i + 1)] + 'و' + w[(i + 1)..], 2);
+        // Swapped neighbours, common words only (شایان must not -> شاینا).
+        for (int i = 0; i + 1 < w.Length && !strict; i++)
+            if (w[i] != w[i + 1] && faRank.TryGetValue(w[..i] + w[i + 1] + w[i] + w[(i + 2)..], out var sr) && sr < 5000)
+                Consider(w[..i] + w[i + 1] + w[i] + w[(i + 2)..], 2);
         return best;
     }
 }

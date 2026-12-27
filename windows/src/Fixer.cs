@@ -241,6 +241,10 @@ sealed class Fixer
         // Even when the first difference is an older word, a correction in
         // the last two words must still be suggested (no sentence lockup).
         int segmentStart = diff >= lastStart ? lastStart : prevStart;
+        // Space before punctuation ("سلام ، دوست"): the diff is the space
+        // just before the punctuation token, one char before prevStart.
+        if (segmentStart > 0 && diff == segmentStart - 1 && text[diff] == ' ')
+            segmentStart = diff;
         string prefix = text[..segmentStart];
         string runText = text[segmentStart..];
         var fixedRun = FixedRun(persian, prefix, runText);
@@ -274,9 +278,12 @@ sealed class Fixer
         var typed = string.Concat(run.Select(k => k.Typed)).Trim();
         if (persianRun)
         {
-            var fixedRun = FixedRun(persian, persianPrefix, string.Concat(run.Select(k => k.Typed)));
+            string runText0 = string.Concat(run.Select(k => k.Typed));
+            var fixedRun = FixedRun(persian, persianPrefix, runText0);
             var fixedText = fixedRun?.Trim();
-            if (fixedText == null || fixedText == typed)
+            // Compare untrimmed: a double-space fix differs only in spaces,
+            // so a Trim() comparison would cancel its own suggestion.
+            if (fixedRun == null || fixedRun == runText0)
             {
                 run.Clear();
                 persianRun = false;
