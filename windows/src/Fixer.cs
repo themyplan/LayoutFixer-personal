@@ -280,7 +280,6 @@ sealed class Fixer
         {
             string runText0 = string.Concat(run.Select(k => k.Typed));
             var fixedRun = FixedRun(persian, persianPrefix, runText0);
-            var fixedText = fixedRun?.Trim();
             // Compare untrimmed: a double-space fix differs only in spaces,
             // so a Trim() comparison would cancel its own suggestion.
             if (fixedRun == null || fixedRun == runText0)
@@ -292,6 +291,7 @@ sealed class Fixer
                 popup.HideIt();
                 return;
             }
+            string fixedText = fixedRun.Trim();
             // Spacing-only fix (double space): show ␣ markers, otherwise
             // the popup would look like it suggests the same text.
             string runText = string.Concat(run.Select(k => k.Typed));
