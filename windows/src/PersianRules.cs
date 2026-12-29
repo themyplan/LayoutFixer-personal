@@ -86,7 +86,7 @@ sealed class PersianRules
     static readonly Regex StemRe = new("^(نمی|می|ب)زار(م|ی|د|یم|ید|ند|ن|ه)?$", RegexOptions.Compiled);
     // Same stem after a half-space: می‌زارم / نمی‌زارن (WordRe splits there).
     static readonly Regex StemTailRe = new("^زار(م|ی|د|یم|ید|ند|ن|ه)?$", RegexOptions.Compiled);
-    static readonly Regex MiHalfRe = new("(نمی|می)\u200c$", RegexOptions.Compiled);
+    static readonly Regex MiHalfRe = new("(^|[^ء-ی\u200cپچژکگ])(نمی|می)\u200c$", RegexOptions.Compiled);
     // Known Hazm freq-0 errors that are not real words. Guessing at weak
     // words in general is off (see Guess); these are fixed overrides.
     static readonly Dictionary<string, string> WeakOverrides = new() { ["الاهه"] = "الهه" };
@@ -331,8 +331,9 @@ sealed class PersianRules
             static bool One(string g) => g == " " || g == "\u00a0";
             // Compound bigram: personal compounds first, then Hazm
             // half-space compounds (کتاب خانه -> کتاب‌خانه).
+            string? joinedForm = null;
             bool personalCompound = next != null &&
-                personalCompounds.TryGetValue(parts[i] + " " + next, out var joinedForm);
+                personalCompounds.TryGetValue(parts[i] + " " + next, out joinedForm);
             if (next != null && One(gap) && !personalIgnore.Contains(w) &&
                 !personalIgnore.Contains(Bare(next)) &&
                 (personalCompound || compounds.Contains(w + Z + Bare(next))))

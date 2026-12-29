@@ -254,7 +254,8 @@ sealed class Fixer
         string prefix = text[..segmentStart];
         string runText = text[segmentStart..];
         var fixedRun = FixedRun(persian, prefix, runText);
-        if ((fixedRun == null || fixedRun == runText) && segmentStart > diffWordStart)
+        if ((fixedRun == null || fixedRun == runText) && segmentStart > diffWordStart &&
+            diffWordStart >= starts[Math.Max(0, starts.Count - 4)])
         {
             // No correction in the last words: fall back to the older
             // error itself instead of suggesting nothing.
