@@ -16,10 +16,12 @@ namespace LayoutFixer;
 /// when the edit is cheap (same-sound letter, missing و after خ, swapped
 /// letters in a common word) -- e.g. خاستم -> خواستم, سابت -> ثابت,
 /// خاهر -> خواهر. Valid words (Hazm word list) and names are left alone.
-/// Hazm frequency splits known words into strong (freq > 0: never guessed
-/// at) and weak (freq == 0, or mid-rank fa_50k absent from Hazm: only a
-/// same-sound or soft-letter-deletion candidate with a much higher
-/// frequency may be suggested, e.g. الاهه -> الهه). Hazm half-space
+/// Hazm frequency splits known words into strong (freq > 0) and weak
+/// (freq == 0, or mid-rank fa_50k absent from Hazm). Weak words are never
+/// guessed at: 86% of Hazm is freq == 0, including valid formal words
+/// (علما, احتراما), and guessing at them caused thousands of false
+/// suggestions. The one known Hazm error, الاهه (freq 0) for الهه, is a
+/// fixed override instead. Hazm half-space
 /// compounds suggest A B -> A\u200cB. A personal dictionary
 /// (%LOCALAPPDATA%\LayoutFixer\personal-rules.json: wrong / compounds /
 /// ignore) overrides everything except ignore, which overrides all.
@@ -54,6 +56,7 @@ sealed class PersianRules
     Dictionary<string, string> personalCompounds = new();
     HashSet<string> personalIgnore = new();
     DateTime personalStamp = DateTime.MinValue;
+    DateTime personalChecked = DateTime.MinValue;
     const int PersonalCap = 10000;
     // Compiled once: Fix runs inside the low-level keyboard hook, where
     // Windows silently drops a hook that takes too long (~300 ms).
@@ -81,6 +84,12 @@ sealed class PersianRules
     // گذاشتن family written with ز instead of ذ: بزارن/میزارم/نمیزارن.
     // بازار/آزار/گزار/زار do not match (no ب/می/نمی prefix before زار).
     static readonly Regex StemRe = new("^(نمی|می|ب)زار(م|ی|د|یم|ید|ند|ن|ه)?$", RegexOptions.Compiled);
+    // Same stem after a half-space: می‌زارم / نمی‌زارن (WordRe splits there).
+    static readonly Regex StemTailRe = new("^زار(م|ی|د|یم|ید|ند|ن|ه)?$", RegexOptions.Compiled);
+    static readonly Regex MiHalfRe = new("(نمی|می)\u200c$", RegexOptions.Compiled);
+    // Known Hazm freq-0 errors that are not real words. Guessing at weak
+    // words in general is off (see Guess); these are fixed overrides.
+    static readonly Dictionary<string, string> WeakOverrides = new() { ["الاهه"] = "الهه" };
 
     public bool Loaded { get; }
 
@@ -202,11 +211,14 @@ sealed class PersianRules
 
     void ReloadPersonal(bool force = false)
     {
+        // Fix runs inside the keyboard hook: touch the disk at most once
+        // every few seconds, never on every keystroke.
+        if (!force && DateTime.UtcNow - personalChecked < TimeSpan.FromSeconds(3)) return;
+        personalChecked = DateTime.UtcNow;
         try
         {
             var stamp = File.GetLastWriteTimeUtc(personalPath);
             if (!force && stamp == personalStamp) return;
-            personalStamp = stamp;
             if (new FileInfo(personalPath).Length > 1_000_000) return;
             using var doc = JsonDocument.Parse(File.ReadAllText(personalPath));
             var r = doc.RootElement;
@@ -223,6 +235,9 @@ sealed class PersianRules
                 foreach (var e in pi.EnumerateArray())
                     if (ign2.Count < PersonalCap && e.GetString() is { } v) ign2.Add(Bare(v));
             personalWrong = wrong2; personalCompounds = comp2; personalIgnore = ign2;
+            // Only after a successful parse: if the file was mid-save and
+            // parsing failed, the next check must retry, not skip it.
+            personalStamp = stamp;
         }
         catch { /* keep the previous personal rules */ }
     }
@@ -277,6 +292,9 @@ sealed class PersianRules
             if (miWrong.TryGetValue(b0, out var mi) &&
                 MiContextRe.IsMatch(Bare(all[Math.Max(0, at - 6)..at])))
             { fixedCount++; return mi; }
+            if (at > 0 && all[at - 1] == '\u200c' && MiHalfRe.IsMatch(left) &&
+                StemTailRe.Match(b0) is { Success: true } tail)
+            { fixedCount++; return "ذار" + tail.Groups[1].Value; }
             if (at > 0 && all[at - 1] == '\u200c' && !half.Contains(b0)) return w;
             if (wrong.TryGetValue(b0, out var correction))
             {
@@ -302,8 +320,10 @@ sealed class PersianRules
 
         // Half-spaces between words separated by a single space.
         var parts = SplitRe.Split(text);
+        var filled = new HashSet<int>();
         for (int i = 1; i < parts.Length; i += 2)
         {
+            if (filled.Contains(i)) continue;
             string w = Bare(parts[i]);
             string? next = i + 2 < parts.Length ? parts[i + 2] : null;
             string gap = i + 1 < parts.Length ? parts[i + 1] : "";
@@ -311,16 +331,23 @@ sealed class PersianRules
             static bool One(string g) => g == " " || g == "\u00a0";
             // Compound bigram: personal compounds first, then Hazm
             // half-space compounds (کتاب خانه -> کتاب‌خانه).
+            bool personalCompound = next != null &&
+                personalCompounds.TryGetValue(parts[i] + " " + next, out var joinedForm);
             if (next != null && One(gap) && !personalIgnore.Contains(w) &&
                 !personalIgnore.Contains(Bare(next)) &&
-                (personalCompounds.ContainsKey(parts[i] + " " + next) ||
-                 compounds.Contains(w + Z + Bare(next))))
+                (personalCompound || compounds.Contains(w + Z + Bare(next))))
             {
-                if (personalCompounds.TryGetValue(parts[i] + " " + next, out var joinedForm)
-                    && joinedForm.Length > 0)
-                { parts[i] = joinedForm; parts[i + 1] = ""; parts[i + 2] = ""; }
-                else parts[i + 1] = Z;
-                fixedCount++;
+                if (personalCompound)
+                {
+                    // Empty value disables the compound: no half-space.
+                    if (joinedForm!.Length > 0)
+                    {
+                        parts[i] = ""; parts[i + 1] = ""; parts[i + 2] = joinedForm;
+                        filled.Add(i + 2);
+                        fixedCount++;
+                    }
+                }
+                else { parts[i + 1] = Z; fixedCount++; }
             }
             else if (w == "می" || w == "نمی")
             {
@@ -371,24 +398,18 @@ sealed class PersianRules
         (weak.Contains(w) ||
          (faRank.TryGetValue(w, out var r) && r < 30000 && !hazmFreq.ContainsKey(w)));
 
-    /// Is the candidate far more frequent than the weak word itself?
-    /// Hazm frequency ratio >= 10, or fa_50k rank at most half.
-    bool FarCommoner(string w, string candidate)
-    {
-        long wf = hazmFreq.GetValueOrDefault(w), cf = hazmFreq.GetValueOrDefault(candidate);
-        if (cf >= 10000 && cf >= 10 * Math.Max(1, wf)) return true;
-        return faRank.TryGetValue(w, out var wr) && faRank.TryGetValue(candidate, out var cr)
-               && cr * 2 <= wr;
-    }
-
     /// Nearest common word for an unknown word, or null. Only cheap edits
     /// (cost <= 2) count, ranked by cost then frequency, so names and rare
     /// correct words are usually left alone. Candidate generation is a few
     /// hundred hash lookups at most: safe inside the keyboard hook.
     string? Guess(string w, bool strict = false)
     {
+        if (WeakOverrides.TryGetValue(w, out var over)) return over;
         if (w.Length < 4 || faRank.Count == 0 || KnownStrong(w)) return null;
-        bool weakWord = KnownWeak(w);
+        // Weak words (Hazm freq == 0 / mid-rank fa_50k) are listed words:
+        // guessing at them flagged علما, احتراما, نذاره, حاله and thousands
+        // more valid words. Only truly unknown words get a guess.
+        if (KnownWeak(w)) return null;
         string? best = null;
         int bestScore = int.MaxValue;
         void Consider(string candidate, int cost)
@@ -409,26 +430,6 @@ sealed class PersianRules
                 foreach (char c in RiskyGroup)
                     if (c != w[i] && faRank.TryGetValue(w[..i] + c + w[(i + 1)..], out var rr) && rr < 5000)
                         Consider(w[..i] + c + w[(i + 1)..], 2);
-        }
-        if (weakWord)
-        {
-            // Weak words only get a same-sound candidate (handled above,
-            // but it must be far more frequent) or a soft-letter deletion
-            // landing on a genuinely common word (الاهه -> الهه). The
-            // same-sound pass above already ran; re-check its result
-            // against the frequency ratio before trusting it.
-            if (best != null && !FarCommoner(w, best)) best = null;
-            // Deletion only when the word has no fa_50k presence at all:
-            // آلات/حالات are real plurals in fa_50k, الاهه is nowhere.
-            for (int i = 0; i < w.Length && !strict && !faRank.ContainsKey(w); i++)
-                if ("اهوی".Contains(w[i]))
-                {
-                    var cand = w[..i] + w[(i + 1)..];
-                    if (hazmFreq.GetValueOrDefault(cand) >= 10000 &&
-                        faRank.TryGetValue(cand, out var cr) && cr < 6000)
-                        Consider(cand, 2);
-                }
-            return best;
         }
         // Missing و after خ only (خاستم -> خواستم, خاهر -> خواهر). Free
         // soft-letter insertion/deletion guessed at names (شیما -> شما,

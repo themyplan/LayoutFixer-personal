@@ -241,13 +241,28 @@ sealed class Fixer
         // Even when the first difference is an older word, a correction in
         // the last two words must still be suggested (no sentence lockup).
         int segmentStart = diff >= lastStart ? lastStart : prevStart;
-        // Space before punctuation ("سلام ، دوست"): the diff is the space
-        // just before the punctuation token, one char before prevStart.
-        if (segmentStart > 0 && diff == segmentStart - 1 && text[diff] == ' ')
-            segmentStart = diff;
+        // Word the first difference belongs to. A compound/punctuation fix
+        // diffs on the space before that word's second half ("برنامه نویس
+        // آمد", "سلام ، دوست"): the segment must start at the whole word,
+        // or the popup shows a partial "نویس آمد" -> "‌نویس آمد".
+        int diffWordStart = starts.Last(st => st <= diff);
+        // An error a few words back (sentence start in a short sentence:
+        // "بزارن روی میز", "میزارم و نمیزارن", "کتاب خانه بزرگ است") is
+        // still suggested whole; a much older one is not (lockup guard).
+        if (diff < segmentStart && diffWordStart >= starts[Math.Max(0, starts.Count - 4)])
+            segmentStart = diffWordStart;
         string prefix = text[..segmentStart];
         string runText = text[segmentStart..];
         var fixedRun = FixedRun(persian, prefix, runText);
+        if ((fixedRun == null || fixedRun == runText) && segmentStart > diffWordStart)
+        {
+            // No correction in the last words: fall back to the older
+            // error itself instead of suggesting nothing.
+            segmentStart = diffWordStart;
+            prefix = text[..segmentStart];
+            runText = text[segmentStart..];
+            fixedRun = FixedRun(persian, prefix, runText);
+        }
         if (fixedRun == null || fixedRun == runText)
             return (null, diff < prevStart ? prevStart : 0);
         return (new PersianSuggestion(prefix, runText, fixedRun), 0);

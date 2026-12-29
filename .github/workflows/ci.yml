@@ -68,7 +68,14 @@ jobs:
             @("چت بات ها", "چت‌بات‌ها"),
             # Space after punctuation (issue #1); clock untouched.
             @("محمد،خوبی", "محمد، خوبی"),
-            @("ساعت ۱۲:۳۰ است", "none")
+            @("ساعت ۱۲:۳۰ است", "none"),
+            # Weak words are never guessed at (valid formal/colloquial).
+            @("علما و ادبا آمدند", "none"),
+            @("احتراما گفتم", "none"),
+            @("نذاره و حاله", "none"),
+            @("آیهان آمد", "none"),
+            # Stem rule after a half-space.
+            @("می‌زارم و نمی‌زارن", "می‌ذارم و نمی‌ذارن")
           )
           foreach ($c in $live) {
             $p = Start-Process $exe -ArgumentList @("--test-fa-live", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow
