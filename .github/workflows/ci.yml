@@ -55,7 +55,20 @@ jobs:
             @("شیما و کیوان و فریبا و کیارش آمدند", "none"),
             @("جعفری آمد", "none"),
             @("سلام , دوست", "سلام، دوست"),
-            @("فایل .env را باز کن", "none")
+            @("فایل .env را باز کن", "none"),
+            # Hazm frequency: freq-0 الاهه is weak, الهه is common.
+            @("الاهه آمد", "الهه آمد"),
+            # Stem rule: گذاشتن family with ز; بازار/گزار untouched.
+            @("بزارن روی میز", "بذارن روی میز"),
+            @("میزارم و نمیزارن", "میذارم و نمیذارن"),
+            @("بازار و آزار", "none"),
+            # Hazm half-space compounds + personal compound seed.
+            @("کتاب خانه بزرگ است", "کتاب‌خانه بزرگ است"),
+            @("برنامه نویس آمد", "برنامه‌نویس آمد"),
+            @("چت بات ها", "چت‌بات‌ها"),
+            # Space after punctuation (issue #1); clock untouched.
+            @("محمد،خوبی", "محمد، خوبی"),
+            @("ساعت ۱۲:۳۰ است", "none")
           )
           foreach ($c in $live) {
             $p = Start-Process $exe -ArgumentList @("--test-fa-live", "`"$($c[0])`"", "`"$($c[1])`"") -Wait -PassThru -NoNewWindow

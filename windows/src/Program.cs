@@ -70,6 +70,14 @@ sealed class TrayApp : ApplicationContext
             Settings.PopSound = popup.PopSound;
             if (popup.PopSound) Sounds.Pop(); // preview what it sounds like
         };
+        var personalItem = new ToolStripMenuItem("Open personal dictionary");
+        personalItem.Click += (_, _) =>
+        {
+            persian.EnsurePersonalFile();
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(persian.PersonalPath) { UseShellExecute = true }); }
+            catch { }
+        };
+        menu.Items.Add(personalItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit LayoutFixer", null, (_, _) => ExitThread());
         enabledItem.Click += (_, _) => { fixer.Enabled = enabledItem.Checked = !enabledItem.Checked; fixer.Reset(); };

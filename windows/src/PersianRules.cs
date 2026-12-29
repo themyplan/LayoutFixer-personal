@@ -16,6 +16,13 @@ namespace LayoutFixer;
 /// when the edit is cheap (same-sound letter, missing و after خ, swapped
 /// letters in a common word) -- e.g. خاستم -> خواستم, سابت -> ثابت,
 /// خاهر -> خواهر. Valid words (Hazm word list) and names are left alone.
+/// Hazm frequency splits known words into strong (freq > 0: never guessed
+/// at) and weak (freq == 0, or mid-rank fa_50k absent from Hazm: only a
+/// same-sound or soft-letter-deletion candidate with a much higher
+/// frequency may be suggested, e.g. الاهه -> الهه). Hazm half-space
+/// compounds suggest A B -> A\u200cB. A personal dictionary
+/// (%LOCALAPPDATA%\LayoutFixer\personal-rules.json: wrong / compounds /
+/// ignore) overrides everything except ignore, which overrides all.
 /// Typographic rules (Arabic ي/ك, double spaces, space before punctuation,
 /// Persian punctuation) follow Persian-Typo-Fixer/Desktop by TheGreatAzizi
 /// (MIT; see THIRD_PARTY_NOTICES.md). Everything is suggestion-only: the
@@ -34,6 +41,20 @@ sealed class PersianRules
     readonly HashSet<string> correct = new();
     /// Common Persian words by frequency rank (fa_50k.txt, lower = commoner).
     readonly Dictionary<string, int> faRank = new();
+    /// Hazm frequency per word (second column of hazm-words.dat).
+    readonly Dictionary<string, long> hazmFreq = new();
+    /// Hazm words with freq == 0: listed, but not evidence of correctness
+    /// (الاهه is in there with freq 0; الهه has freq 435063).
+    readonly HashSet<string> weak = new();
+    /// Hazm half-space compounds with freq > 0 (کتاب‌خانه, برنامه‌نویس).
+    readonly HashSet<string> compounds = new();
+    // Personal dictionary, reloaded when the file changes on disk.
+    readonly string personalPath;
+    Dictionary<string, string> personalWrong = new();
+    Dictionary<string, string> personalCompounds = new();
+    HashSet<string> personalIgnore = new();
+    DateTime personalStamp = DateTime.MinValue;
+    const int PersonalCap = 10000;
     // Compiled once: Fix runs inside the low-level keyboard hook, where
     // Windows silently drops a hook that takes too long (~300 ms).
     static readonly Regex MarksRe = new("[" + M + "]", RegexOptions.Compiled);
@@ -53,11 +74,22 @@ sealed class PersianRules
     static readonly Regex SpaceBeforePunctRe = new("[ \u00a0]+(?=[،؛؟!])", RegexOptions.Compiled);
     static readonly Regex SpaceBeforeLatinPunctRe = new("(?<=[ء-ی\u200c])[ \u00a0]+(?=[,;?])", RegexOptions.Compiled);
     static readonly Regex LatinPunctRe = new("(?<=[ء-ی\u200c])[?,;]", RegexOptions.Compiled);
+    // Missing space after punctuation: محمد،خوبی -> محمد، خوبی. The dot is
+    // excluded (فایل.env); a colon before a digit (۱۲:۳۰) is untouched
+    // because a Persian letter must follow.
+    static readonly Regex SpaceAfterPunctRe = new("(?<=[،؛؟!:,;?])(?=[" + L + "])", RegexOptions.Compiled);
+    // گذاشتن family written with ز instead of ذ: بزارن/میزارم/نمیزارن.
+    // بازار/آزار/گزار/زار do not match (no ب/می/نمی prefix before زار).
+    static readonly Regex StemRe = new("^(نمی|می|ب)زار(م|ی|د|یم|ید|ند|ن|ه)?$", RegexOptions.Compiled);
 
     public bool Loaded { get; }
 
-    public PersianRules(string directory)
+    public PersianRules(string directory, string? personalPath = null)
     {
+        this.personalPath = personalPath
+            ?? Environment.GetEnvironmentVariable("LAYOUTFIXER_PERSONAL_RULES")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "LayoutFixer", "personal-rules.json");
         loose = []; wine = []; half = []; pairs = []; keep = [];
         wrong = []; miWrong = [];
         try
@@ -102,14 +134,27 @@ sealed class PersianRules
                     rank++;
                 }
             }
-            // Real Persian word list (Hazm, MIT): valid words are never guessed at.
+            // Real Persian word list (Hazm, MIT) with frequencies: freq > 0
+            // words are never guessed at; freq == 0 rows are only weak
+            // evidence (86% of the file, including misspellings like الاهه).
             var hazmPath = Path.Combine(directory, "hazm-words.dat");
             if (File.Exists(hazmPath))
                 foreach (var line in File.ReadLines(hazmPath))
                 {
-                    var w = Bare(line.Split('\t')[0]);
-                    if (w.Length > 0) correct.Add(w);
+                    var cols = line.Split('\t');
+                    var w = Bare(cols[0]);
+                    if (w.Length == 0) continue;
+                    long freq = cols.Length > 1 && long.TryParse(cols[1], out var f) ? f : 0;
+                    hazmFreq[w] = Math.Max(freq, hazmFreq.GetValueOrDefault(w));
+                    if (freq > 0)
+                    {
+                        correct.Add(w);
+                        if (w.Contains('\u200c')) compounds.Add(w);
+                    }
+                    else weak.Add(w);
                 }
+            EnsurePersonalFile();
+            ReloadPersonal(force: true);
             Loaded = wrong.Count > 0;
         }
         catch { Loaded = false; }
@@ -137,11 +182,57 @@ sealed class PersianRules
         return m.Success ? Bare(m.Groups[1].Value) : "";
     }
 
+    /// Creates the personal dictionary with a seed entry if missing.
+    /// Written atomically (temp file + replace) so a crash cannot corrupt it.
+    public void EnsurePersonalFile()
+    {
+        try
+        {
+            if (File.Exists(personalPath)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(personalPath)!);
+            var seed = "{\n  \"wrong\": {},\n  \"compounds\": { \"چت بات\": \"چت‌بات\" },\n  \"ignore\": []\n}\n";
+            var tmp = personalPath + ".tmp";
+            File.WriteAllText(tmp, seed);
+            File.Move(tmp, personalPath, overwrite: true);
+        }
+        catch { /* personal dictionary is optional */ }
+    }
+
+    public string PersonalPath => personalPath;
+
+    void ReloadPersonal(bool force = false)
+    {
+        try
+        {
+            var stamp = File.GetLastWriteTimeUtc(personalPath);
+            if (!force && stamp == personalStamp) return;
+            personalStamp = stamp;
+            if (new FileInfo(personalPath).Length > 1_000_000) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(personalPath));
+            var r = doc.RootElement;
+            var wrong2 = new Dictionary<string, string>();
+            var comp2 = new Dictionary<string, string>();
+            var ign2 = new HashSet<string>();
+            if (r.TryGetProperty("wrong", out var pw))
+                foreach (var e in pw.EnumerateObject())
+                    if (wrong2.Count < PersonalCap) wrong2[Bare(e.Name)] = e.Value.GetString() ?? "";
+            if (r.TryGetProperty("compounds", out var pc))
+                foreach (var e in pc.EnumerateObject())
+                    if (comp2.Count < PersonalCap) comp2[e.Name] = e.Value.GetString() ?? "";
+            if (r.TryGetProperty("ignore", out var pi))
+                foreach (var e in pi.EnumerateArray())
+                    if (ign2.Count < PersonalCap && e.GetString() is { } v) ign2.Add(Bare(v));
+            personalWrong = wrong2; personalCompounds = comp2; personalIgnore = ign2;
+        }
+        catch { /* keep the previous personal rules */ }
+    }
+
     /// Corrects what the rules know. Returns the fixed text and how many
     /// corrections were made; marked-but-unsafe words are left as typed.
     public (string Text, int Fixed) Fix(string text)
     {
         if (!Loaded) return (text, 0);
+        ReloadPersonal();
         int fixedCount = 0;
 
         // Arabic ي/ك, except in Arabic text.
@@ -160,6 +251,9 @@ sealed class PersianRules
             string all = text, w = m.Value;
             int at = m.Index;
             string b0 = Bare(w);
+            if (personalIgnore.Contains(b0)) return w;
+            if (personalWrong.TryGetValue(b0, out var personal) && personal.Length > 0)
+            { fixedCount++; return personal; }
             string left = all[Math.Max(0, at - 40)..at];
             if (pairs.Contains(b0))
             {
@@ -196,7 +290,12 @@ sealed class PersianRules
                 }
                 fixedCount++; return correction;
             }
-            // Guess layer: unknown word, not a known correct word.
+            // Stem rule: گذاشتن family with ز (بزارن -> بذارن), which the
+            // guess layer cannot reach because بزارن itself is in fa_50k.
+            var stem = StemRe.Match(b0);
+            if (stem.Success)
+            { fixedCount++; return stem.Groups[1].Value + "ذار" + stem.Groups[2].Value; }
+            // Guess layer: unknown or weak word, not a known correct word.
             if (Guess(b0) is { } guess) { fixedCount++; return guess; }
             return w;
         });
@@ -210,7 +309,20 @@ sealed class PersianRules
             string gap = i + 1 < parts.Length ? parts[i + 1] : "";
             string before = parts[i - 1];
             static bool One(string g) => g == " " || g == "\u00a0";
-            if (w == "می" || w == "نمی")
+            // Compound bigram: personal compounds first, then Hazm
+            // half-space compounds (کتاب خانه -> کتاب‌خانه).
+            if (next != null && One(gap) && !personalIgnore.Contains(w) &&
+                !personalIgnore.Contains(Bare(next)) &&
+                (personalCompounds.ContainsKey(parts[i] + " " + next) ||
+                 compounds.Contains(w + Z + Bare(next))))
+            {
+                if (personalCompounds.TryGetValue(parts[i] + " " + next, out var joinedForm)
+                    && joinedForm.Length > 0)
+                { parts[i] = joinedForm; parts[i + 1] = ""; parts[i + 2] = ""; }
+                else parts[i + 1] = Z;
+                fixedCount++;
+            }
+            else if (w == "می" || w == "نمی")
             {
                 bool own = parts[i].StartsWith("مِ") ||
                     (w == "می" && (DigitBeforeRe.IsMatch(before) ||
@@ -238,6 +350,7 @@ sealed class PersianRules
                 fixedCount++;
                 return m.Value switch { "?" => "؟", "," => "،", _ => "؛" };
             });
+            text = SpaceAfterPunctRe.Replace(text, m => { fixedCount++; return " "; });
         }
         return (text, fixedCount);
     }
@@ -247,8 +360,26 @@ sealed class PersianRules
     // اعآ swaps are riskier (جعفری -> جافری): higher cost, common words only.
     const string RiskyGroup = "اعآ";
 
-    bool KnownCorrect(string w) =>
-        correct.Contains(w) || (faRank.TryGetValue(w, out var r) && r < 30000);
+    /// Strong evidence of correctness: never guessed at.
+    bool KnownStrong(string w) =>
+        correct.Contains(w) || (faRank.TryGetValue(w, out var r) && r < 3000);
+
+    /// Weak evidence: Hazm freq == 0, or a mid-rank fa_50k word absent
+    /// from Hazm (subtitle slang and misspellings live there, e.g. بزارن).
+    bool KnownWeak(string w) =>
+        !KnownStrong(w) &&
+        (weak.Contains(w) ||
+         (faRank.TryGetValue(w, out var r) && r < 30000 && !hazmFreq.ContainsKey(w)));
+
+    /// Is the candidate far more frequent than the weak word itself?
+    /// Hazm frequency ratio >= 10, or fa_50k rank at most half.
+    bool FarCommoner(string w, string candidate)
+    {
+        long wf = hazmFreq.GetValueOrDefault(w), cf = hazmFreq.GetValueOrDefault(candidate);
+        if (cf >= 10000 && cf >= 10 * Math.Max(1, wf)) return true;
+        return faRank.TryGetValue(w, out var wr) && faRank.TryGetValue(candidate, out var cr)
+               && cr * 2 <= wr;
+    }
 
     /// Nearest common word for an unknown word, or null. Only cheap edits
     /// (cost <= 2) count, ranked by cost then frequency, so names and rare
@@ -256,7 +387,8 @@ sealed class PersianRules
     /// hundred hash lookups at most: safe inside the keyboard hook.
     string? Guess(string w, bool strict = false)
     {
-        if (w.Length < 4 || faRank.Count == 0 || KnownCorrect(w)) return null;
+        if (w.Length < 4 || faRank.Count == 0 || KnownStrong(w)) return null;
+        bool weakWord = KnownWeak(w);
         string? best = null;
         int bestScore = int.MaxValue;
         void Consider(string candidate, int cost)
@@ -277,6 +409,26 @@ sealed class PersianRules
                 foreach (char c in RiskyGroup)
                     if (c != w[i] && faRank.TryGetValue(w[..i] + c + w[(i + 1)..], out var rr) && rr < 5000)
                         Consider(w[..i] + c + w[(i + 1)..], 2);
+        }
+        if (weakWord)
+        {
+            // Weak words only get a same-sound candidate (handled above,
+            // but it must be far more frequent) or a soft-letter deletion
+            // landing on a genuinely common word (الاهه -> الهه). The
+            // same-sound pass above already ran; re-check its result
+            // against the frequency ratio before trusting it.
+            if (best != null && !FarCommoner(w, best)) best = null;
+            // Deletion only when the word has no fa_50k presence at all:
+            // آلات/حالات are real plurals in fa_50k, الاهه is nowhere.
+            for (int i = 0; i < w.Length && !strict && !faRank.ContainsKey(w); i++)
+                if ("اهوی".Contains(w[i]))
+                {
+                    var cand = w[..i] + w[(i + 1)..];
+                    if (hazmFreq.GetValueOrDefault(cand) >= 10000 &&
+                        faRank.TryGetValue(cand, out var cr) && cr < 6000)
+                        Consider(cand, 2);
+                }
+            return best;
         }
         // Missing و after خ only (خاستم -> خواستم, خاهر -> خواهر). Free
         // soft-letter insertion/deletion guessed at names (شیما -> شما,
